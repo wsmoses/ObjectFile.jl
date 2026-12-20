@@ -698,6 +698,49 @@ end
         @test_throws ArgumentError import_object("baz")
     end
 
+    @testset "universal" begin
+        # A universal static library holds an archive per architecture
+        fh = readmeta(open("./archives/libfoo_universal.a", "r"))
+        @test fh isa FatMachOHandle
+        ss = slices(fh)
+        @test length(ss) == 2
+        @test Platform.(ss) == [Platform("x86_64", "macos"), Platform("aarch64", "macos")]
+        @test sprint(show, ss[2]) == "MachO Fat Slice 2 (aarch64, $(fh.header.archs[2].size) bytes)"
+        for s in ss
+            ah = readmeta(s)
+            @test ah isa ArchiveHandle
+            @test archive_kind(ah) == :bsd
+            @test [m.name for m in ah] == member_names
+            for member in ah
+                oh = only(readmeta(ah, member))
+                @test oh isa MachOHandle
+                @test Platform(oh) == Platform(s)
+            end
+            # (reading a slice as a Mach-O file, as iterating `fh` does, points here)
+            @test_throws MagicMismatch readmeta(s, MachOHandle)
+            @test_throws MagicMismatch fh[s.index]
+        end
+        # (the x86_64 slice is `libfoo_darwin.a` itself)
+        darwin = readmeta(open("./archives/libfoo_darwin.a", "r"), ArchiveHandle)
+        ah = readmeta(ss[1], ArchiveHandle)
+        @test [read(ah, m) for m in ah] == [read(darwin, m) for m in darwin]
+
+        # The slices of a fat binary hold Mach-O files, as iterating it gives them
+        fh = readmeta(open("./mac64/libfoo_fat.dylib", "r"))
+        for (s, oh) in zip(slices(fh), fh)
+            @test readmeta(s) isa MachOHandle
+            @test readmeta(s, MachOHandle).header == oh.header
+            @test_throws MagicMismatch readmeta(s, ArchiveHandle)
+        end
+
+        # Slices can mix archives and Mach-O files, as `lipo` allows
+        fh = readmeta(open("./archives/foo_mixed", "r"))
+        ah, oh = readmeta.(slices(fh))
+        @test ah isa ArchiveHandle && Platform(slices(fh)[1]) == Platform("x86_64", "macos")
+        @test oh isa MachOHandle && Platform(oh) == Platform("aarch64", "macos")
+        @test_throws MagicMismatch collect(fh)
+    end
+
     @testset "bitcode" begin
         # Archives built for link-time optimization hold LLVM bitcode, not object files
         for (file, kind) in (("libfoo_bitcode.a", :gnu), ("libfoo_bitcode_darwin.a", :bsd))
